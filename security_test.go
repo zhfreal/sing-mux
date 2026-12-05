@@ -452,3 +452,61 @@ func TestClientConnConcurrentWriteWhileRequestWritingSwapsCleanly(t *testing.T) 
 		t.Fatalf("expected exact W1W2 without duplication or loss, got %q", string(received))
 	}
 }
+
+func TestPacketReadPacketDrainsOnShortBuffer(t *testing.T) {
+	// Frame 1: length=64 payload ("A"x64), Frame 2: length=4 payload ("GOOD")
+	var wire bytes.Buffer
+	_ = writeUint16(&wire, 64)
+	wire.Write(bytes.Repeat([]byte("A"), 64))
+	_ = writeUint16(&wire, 4)
+	wire.WriteString("GOOD")
+
+	spc := &serverPacketConn{
+		ExtendedConn: bufio.NewExtendedConn(&pipeConn{reader: bytes.NewReader(wire.Bytes()), writer: io.Discard}),
+		destination:  M.ParseSocksaddr("1.1.1.1:53"),
+	}
+	small := buf.NewSize(16)
+	defer small.Release()
+	if _, err := spc.ReadPacket(small); !errors.Is(err, io.ErrShortBuffer) {
+		t.Fatalf("expected io.ErrShortBuffer on oversized packet, got %v", err)
+	}
+	okBuf := buf.NewSize(16)
+	defer okBuf.Release()
+	if _, err := spc.ReadPacket(okBuf); err != nil {
+		t.Fatalf("second ReadPacket after drain failed: %v", err)
+	}
+	if string(okBuf.Bytes()) != "GOOD" {
+		t.Fatalf("frame desync after short buffer: got %q, want GOOD", okBuf.Bytes())
+	}
+
+	// Verify clientPacketAddrConn.WaitReadPacket also drains on short buffer.
+	var addrWire bytes.Buffer
+	addrWire.WriteByte(statusSuccess)
+	dest := M.ParseSocksaddr("8.8.8.8:53")
+	_ = M.SocksaddrSerializer.WriteAddrPort(&addrWire, dest)
+	_ = writeUint16(&addrWire, 64)
+	addrWire.Write(bytes.Repeat([]byte("B"), 64))
+	_ = M.SocksaddrSerializer.WriteAddrPort(&addrWire, dest)
+	_ = writeUint16(&addrWire, 4)
+	addrWire.WriteString("SYNC")
+
+	cpac := &clientPacketAddrConn{
+		conn: bufio.NewExtendedConn(&pipeConn{reader: bytes.NewReader(addrWire.Bytes()), writer: io.Discard}),
+	}
+	cpac.InitializeReadWaiter(N.ReadWaitOptions{
+		FrontHeadroom: buf.UDPBufferSize - 16,
+	})
+	if b, _, err := cpac.WaitReadPacket(); !errors.Is(err, io.ErrShortBuffer) || b != nil {
+		t.Fatalf("expected io.ErrShortBuffer from WaitReadPacket, got b=%v err=%v", b, err)
+	}
+	// Next read with larger buffer must stay aligned on "SYNC".
+	cpac.InitializeReadWaiter(N.ReadWaitOptions{})
+	b2, gotDest, err := cpac.WaitReadPacket()
+	if err != nil {
+		t.Fatalf("second WaitReadPacket failed: %v", err)
+	}
+	defer b2.Release()
+	if string(b2.Bytes()) != "SYNC" || gotDest != dest {
+		t.Fatalf("expected SYNC from %v, got %q from %v", dest, b2.Bytes(), gotDest)
+	}
+}

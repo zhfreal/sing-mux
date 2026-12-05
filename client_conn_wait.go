@@ -1,6 +1,8 @@
 package mux
 
 import (
+	"io"
+
 	"github.com/metacubex/sing/common/buf"
 	M "github.com/metacubex/sing/common/metadata"
 	N "github.com/metacubex/sing/common/network"
@@ -28,6 +30,11 @@ func (c *clientPacketConn) WaitReadPacket() (buffer *buf.Buffer, destination M.S
 		return
 	}
 	buffer = c.readWaitOptions.NewPacketBuffer()
+	if buffer.FreeLen() < int(length) {
+		_, _ = io.CopyN(io.Discard, c.conn, int64(length))
+		buffer.Release()
+		return nil, M.Socksaddr{}, io.ErrShortBuffer
+	}
 	_, err = buffer.ReadFullFrom(c.conn, int(length))
 	if err != nil {
 		buffer.Release()
@@ -63,6 +70,11 @@ func (c *clientPacketAddrConn) WaitReadPacket() (buffer *buf.Buffer, destination
 		return
 	}
 	buffer = c.readWaitOptions.NewPacketBuffer()
+	if buffer.FreeLen() < int(length) {
+		_, _ = io.CopyN(io.Discard, c.conn, int64(length))
+		buffer.Release()
+		return nil, M.Socksaddr{}, io.ErrShortBuffer
+	}
 	_, err = buffer.ReadFullFrom(c.conn, int(length))
 	if err != nil {
 		buffer.Release()

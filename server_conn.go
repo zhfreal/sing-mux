@@ -140,6 +140,10 @@ func (c *serverPacketConn) ReadPacket(buffer *buf.Buffer) (destination M.Socksad
 	if err != nil {
 		return
 	}
+	if buffer.FreeLen() < int(length) {
+		_, _ = io.CopyN(io.Discard, c.ExtendedConn, int64(length))
+		return M.Socksaddr{}, io.ErrShortBuffer
+	}
 	_, err = buffer.ReadFullFrom(c.ExtendedConn, int(length))
 	if err != nil {
 		return
@@ -323,6 +327,10 @@ func (c *serverPacketAddrConn) ReadPacket(buffer *buf.Buffer) (destination M.Soc
 	length, err := readUint16(c.ExtendedConn)
 	if err != nil {
 		return
+	}
+	if buffer.FreeLen() < int(length) {
+		_, _ = io.CopyN(io.Discard, c.ExtendedConn, int64(length))
+		return M.Socksaddr{}, io.ErrShortBuffer
 	}
 	_, err = buffer.ReadFullFrom(c.ExtendedConn, int(length))
 	if err != nil {

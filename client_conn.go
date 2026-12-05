@@ -621,6 +621,10 @@ func (c *clientPacketConn) ReadBuffer(buffer *buf.Buffer) (err error) {
 	if err != nil {
 		return
 	}
+	if buffer.FreeLen() < int(length) {
+		_, _ = io.CopyN(io.Discard, c.conn, int64(length))
+		return io.ErrShortBuffer
+	}
 	_, err = buffer.ReadFullFrom(c.conn, int(length))
 	return
 }
@@ -862,6 +866,10 @@ func (c *clientPacketAddrConn) ReadPacket(buffer *buf.Buffer) (destination M.Soc
 	if err != nil {
 		return
 	}
+	if buffer.FreeLen() < int(length) {
+		_, _ = io.CopyN(io.Discard, c.conn, int64(length))
+		return M.Socksaddr{}, io.ErrShortBuffer
+	}
 	_, err = buffer.ReadFullFrom(c.conn, int(length))
 	return
 }
@@ -915,19 +923,22 @@ func (c *clientPacketAddrConn) Upstream() any {
 
 func getSessionFromConn(conn net.Conn) abstractSession {
 	curr := any(conn)
-	for curr != nil {
+	for depth := 0; curr != nil && depth < 32; depth++ {
 		if s, ok := curr.(interface{ Session() abstractSession }); ok {
 			if sess := s.Session(); sess != nil {
 				return sess
 			}
 		}
+		var next any
 		if u, ok := curr.(interface{ Upstream() any }); ok {
-			curr = u.Upstream()
+			next = u.Upstream()
 		} else if u, ok := curr.(interface{ NetConn() net.Conn }); ok {
-			curr = u.NetConn()
-		} else {
+			next = u.NetConn()
+		}
+		if next == nil || next == curr {
 			break
 		}
+		curr = next
 	}
 	return nil
 }

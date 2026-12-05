@@ -217,10 +217,13 @@ func ParseBytes(v any) int {
 		}
 		return 0
 	case int64:
-		if val > 0 {
-			return int(val)
+		if val <= 0 {
+			return 0
 		}
-		return 0
+		if val > math.MaxInt {
+			return math.MaxInt
+		}
+		return int(val)
 	case uint:
 		if uint64(val) > math.MaxInt {
 			return math.MaxInt
