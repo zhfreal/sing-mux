@@ -298,11 +298,12 @@ func (c *Client) offer(ctx context.Context) (abstractSession, error) {
 
 	now := time.Now()
 	var (
-		validSessionCount int
-		firstAvailable    abstractSession
-		minSession        abstractSession
-		fallbackSession   abstractSession
-		minStreams        = math.MaxInt
+		validSessionCount   int
+		firstAvailable      abstractSession
+		minSession          abstractSession
+		fallbackSession     abstractSession
+		minStreams          = math.MaxInt
+		retiredIdleElements []*list.Element[abstractSession]
 	)
 	for element := c.connections.Front(); element != nil; {
 		sess := element.Value
@@ -321,6 +322,9 @@ func (c *Client) offer(ctx context.Context) (abstractSession, error) {
 				c.connections.Remove(element)
 				element = nextElement
 				continue
+			}
+			if wrapper.activeStreams.Load() <= 0 && wrapper.NumStreams() <= 0 {
+				retiredIdleElements = append(retiredIdleElements, element)
 			}
 			// Only allow soft fallback if request quota is NOT exhausted (i.e. only retired by hMaxReusableSecs timer)
 			if fallbackSession == nil && !sess.IsClosed() && wrapper.leftRequests.Load() > 0 && wrapper.leftReuseTimes.Load() != 0 && (c.maxStreams == 0 || sess.NumStreams() < c.maxStreams) {
@@ -344,6 +348,13 @@ func (c *Client) offer(ctx context.Context) (abstractSession, error) {
 			}
 		}
 		element = element.Next()
+	}
+
+	if validSessionCount > 0 && len(retiredIdleElements) > 0 {
+		for _, el := range retiredIdleElements {
+			go el.Value.Close()
+			c.connections.Remove(el)
+		}
 	}
 
 	if c.brutal.Enabled {
@@ -445,11 +456,17 @@ func (c *Client) dialNewSession(ctx context.Context) (abstractSession, error) {
 }
 
 func (c *Client) retireAndReplenish(s *sessionWrapper) {
-	if s == nil {
+	if s == nil || s.IsClosed() {
 		return
 	}
 	s.retired.Store(true)
 	go func() {
+		c.access.Lock()
+		closed := c.closed
+		c.access.Unlock()
+		if closed || s.IsClosed() {
+			return
+		}
 		c.replenishLane()
 		c.maybeCloseSession(s, InitialDrainRetryCount)
 	}()

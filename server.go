@@ -111,7 +111,7 @@ func (s *Service) NewConnection(ctx context.Context, conn net.Conn, metadata M.M
 			}
 			go func() {
 				defer func() { <-streamSem }()
-				hErr := s.newConnection(streamCtx, conn, stream, metadata)
+				hErr := s.newConnection(streamCtx, request.Protocol, conn, stream, metadata)
 				if hErr != nil && s.logger != nil {
 					s.logger.ErrorContext(streamCtx, E.Cause(hErr, "handle connection"))
 				}
@@ -124,7 +124,7 @@ func (s *Service) NewConnection(ctx context.Context, conn net.Conn, metadata M.M
 	return group.Run(ctx)
 }
 
-func (s *Service) newConnection(ctx context.Context, sessionConn net.Conn, stream net.Conn, metadata M.Metadata) error {
+func (s *Service) newConnection(ctx context.Context, protocol byte, sessionConn net.Conn, stream net.Conn, metadata M.Metadata) error {
 	if yamuxStream, ok := stream.(*yamux.Stream); ok {
 		stream = &yamuxWrapStream{yamuxStream}
 	} else {
@@ -144,7 +144,7 @@ func (s *Service) newConnection(ctx context.Context, sessionConn net.Conn, strea
 	defer stream.Close()
 	metadata.Destination = request.Destination
 	if request.Network == N.NetworkTCP {
-		conn := &serverConn{ExtendedConn: bufio.NewExtendedConn(stream)}
+		sc := &serverConn{ExtendedConn: bufio.NewExtendedConn(stream)}
 		if request.Destination.Fqdn == BrutalExchangeDomain {
 			_ = stream.SetDeadline(time.Now().Add(DefaultTCPTimeout))
 			exchangeTimer := time.AfterFunc(DefaultTCPTimeout, func() {
@@ -152,12 +152,12 @@ func (s *Service) newConnection(ctx context.Context, sessionConn net.Conn, strea
 			})
 			defer exchangeTimer.Stop()
 			isV2 := request.Destination.Port == BrutalExchangePortV2
-			req, err := ReadBrutalRequest(conn)
+			req, err := ReadBrutalRequest(sc)
 			if err != nil {
 				return E.Cause(err, "read brutal request")
 			}
 			if !s.brutal.Enabled {
-				err = WriteBrutalResponse(conn, BrutalExchangeResponse{}, false, "brutal is not enabled by the server")
+				err = WriteBrutalResponse(sc, BrutalExchangeResponse{}, false, "brutal is not enabled by the server")
 				if err != nil {
 					return E.Cause(err, "write brutal response")
 				}
@@ -202,7 +202,7 @@ func (s *Service) newConnection(ctx context.Context, sessionConn net.Conn, strea
 			if err != nil {
 				// ignore error in test
 				if !debug.Enabled {
-					err = WriteBrutalResponse(conn, BrutalExchangeResponse{}, false, E.Cause(err, "enable TCP Brutal").Error())
+					err = WriteBrutalResponse(sc, BrutalExchangeResponse{}, false, E.Cause(err, "enable TCP Brutal").Error())
 					if err != nil {
 						return E.Cause(err, "write brutal response")
 					}
@@ -218,7 +218,7 @@ func (s *Service) newConnection(ctx context.Context, sessionConn net.Conn, strea
 					s.logger.DebugContext(ctx, "inbound brutal v1 negotiated: sendBPS=", sendBPS)
 				}
 			}
-			err = WriteBrutalResponse(conn, BrutalExchangeResponse{
+			err = WriteBrutalResponse(sc, BrutalExchangeResponse{
 				ReceiveBPS: s.brutal.ReceiveBPS,
 				GroupID:    groupID,
 				CwndGain:   gain,
@@ -229,10 +229,16 @@ func (s *Service) newConnection(ctx context.Context, sessionConn net.Conn, strea
 			}
 			return nil
 		}
+		var handlerConn net.Conn = sc
+		// Only yamux supports true server-side CloseWrite half-close; smux lacks half-close
+		// and h2mux server http.ResponseWriter only sends END_STREAM when ServeHTTP returns on Close().
+		if protocol == ProtocolYAMux {
+			handlerConn = &serverConnWithCloseWrite{serverConn: sc}
+		}
 		if s.logger != nil {
 			s.logger.InfoContext(ctx, "inbound multiplex connection to ", metadata.Destination)
 		}
-		s.handler.NewConnection(ctx, conn, metadata)
+		s.handler.NewConnection(ctx, handlerConn, metadata)
 	} else {
 		var packetConn N.PacketConn
 		if !request.PacketAddr {

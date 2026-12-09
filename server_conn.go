@@ -106,6 +106,14 @@ func (c *serverConn) Upstream() any {
 	return c.ExtendedConn
 }
 
+type serverConnWithCloseWrite struct {
+	*serverConn
+}
+
+func (c *serverConnWithCloseWrite) CloseWrite() error {
+	return N.CloseWrite(c.ExtendedConn)
+}
+
 type serverPacketConn struct {
 	N.ExtendedConn
 	access          sync.Mutex

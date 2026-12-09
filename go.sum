@@ -2,8 +2,8 @@ github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWD
 github.com/stretchr/testify v1.12.1/go.mod h1:MDEgiDPPsNp5cuIrHPPCyornHKgEVbtFUmoNlxoYthg=
 github.com/zhfreal/sing v0.5.10-0.20261205021448-33160977955a h1:aHl7AxVuiW/DcAgsdIfiByVZn4o9xPmLPTyqiPIUO2o=
 github.com/zhfreal/sing v0.5.10-0.20261205021448-33160977955a/go.mod h1:H3pAcRIyb32TxxEUjgEHbdY7ck3twSQJ9PWSTvT5ORE=
-github.com/zhfreal/smux v1.5.51-0.20261205022351-3e20c9a0f3ea h1:MuIdddFOLD+sUDsKto/ekFMhZVIg6R95EJLPCHLwk2s=
-github.com/zhfreal/smux v1.5.51-0.20261205022351-3e20c9a0f3ea/go.mod h1:mraSDNmdeyLAMA/9NJ4VUHjFwTZr9kzUZgd+ZFDnq6w=
+github.com/zhfreal/smux v1.5.51-0.20261209152105-29a94bc808d1 h1:q/VrQYomorShF3v93lvJglhTT5Ey0+tqWcUmpLeeAjU=
+github.com/zhfreal/smux v1.5.51-0.20261209152105-29a94bc808d1/go.mod h1:mraSDNmdeyLAMA/9NJ4VUHjFwTZr9kzUZgd+ZFDnq6w=
 github.com/zhfreal/yamux v0.0.0-20261205022417-cca366a29eb5 h1:xgUKhC5riwz1zTj7GxFvd/cpd2VK+Vy0u06N8HlHVxM=
 github.com/zhfreal/yamux v0.0.0-20261205022417-cca366a29eb5/go.mod h1:F2guwOpsgu/8EBzh3lgbqW/YHy3fAiJNJRhDOd2V9+g=
 go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=

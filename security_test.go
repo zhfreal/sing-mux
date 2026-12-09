@@ -510,3 +510,193 @@ func TestPacketReadPacketDrainsOnShortBuffer(t *testing.T) {
 		t.Fatalf("expected SYNC from %v, got %q from %v", dest, b2.Bytes(), gotDest)
 	}
 }
+
+type closeWriteCheckHandler struct {
+	mu      sync.Mutex
+	hasCW   []bool
+	notify  chan struct{}
+}
+
+func (h *closeWriteCheckHandler) NewConnection(ctx context.Context, conn net.Conn, metadata M.Metadata) error {
+	defer conn.Close()
+	_, ok := conn.(interface{ CloseWrite() error })
+	h.mu.Lock()
+	h.hasCW = append(h.hasCW, ok)
+	h.mu.Unlock()
+	if h.notify != nil {
+		select {
+		case h.notify <- struct{}{}:
+		default:
+		}
+	}
+	var b [4]byte
+	n, _ := conn.Read(b[:])
+	if n > 0 {
+		_, _ = conn.Write(b[:n])
+	}
+	return nil
+}
+
+func (h *closeWriteCheckHandler) NewPacketConnection(ctx context.Context, conn N.PacketConn, metadata M.Metadata) error {
+	_ = conn.Close()
+	return nil
+}
+
+func TestServerConnCloseWriteByProtocol(t *testing.T) {
+	cases := []struct {
+		proto     string
+		wantHasCW bool
+	}{
+		{proto: "yamux", wantHasCW: true},
+		{proto: "smux", wantHasCW: false},
+		{proto: "h2mux", wantHasCW: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.proto, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			h := &closeWriteCheckHandler{notify: make(chan struct{}, 1)}
+			svc, err := NewService(ServiceOptions{
+				Handler:          h,
+				NewStreamContext: func(ctx context.Context, _ net.Conn) context.Context { return ctx },
+			})
+			if err != nil {
+				t.Fatalf("NewService: %v", err)
+			}
+
+			ln, err := net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				t.Fatalf("Listen: %v", err)
+			}
+			defer ln.Close()
+
+			go func() {
+				for {
+					c, aErr := ln.Accept()
+					if aErr != nil {
+						return
+					}
+					go func(conn net.Conn) {
+						defer conn.Close()
+						_ = svc.NewConnection(ctx, conn, M.Metadata{})
+					}(c)
+				}
+			}()
+
+			client, err := NewClient(Options{
+				Dialer:   &testDialer{addr: ln.Addr()},
+				Protocol: tc.proto,
+			})
+			if err != nil {
+				t.Fatalf("NewClient: %v", err)
+			}
+			defer client.Close()
+
+			c, err := client.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddr("127.0.0.1:80"))
+			if err != nil {
+				t.Fatalf("DialContext: %v", err)
+			}
+			if _, err := c.Write([]byte("ping")); err != nil {
+				t.Fatalf("Write: %v", err)
+			}
+			var resp [4]byte
+			if _, err := io.ReadFull(c, resp[:]); err != nil {
+				t.Fatalf("ReadFull: %v", err)
+			}
+			_ = c.Close()
+
+			<-h.notify
+			h.mu.Lock()
+			got := len(h.hasCW) > 0 && h.hasCW[0]
+			h.mu.Unlock()
+			if got != tc.wantHasCW {
+				t.Fatalf("protocol %s: server conn CloseWrite=%v, want %v", tc.proto, got, tc.wantHasCW)
+			}
+		})
+	}
+}
+
+func TestSmuxSessionRetirementDrainsAndEvictsIdleSessions(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Listen: %v", err)
+	}
+	defer ln.Close()
+
+	var activeServerSessions atomic.Int32
+	svc, err := NewService(ServiceOptions{
+		Handler:          &testServiceHandler{},
+		NewStreamContext: func(ctx context.Context, _ net.Conn) context.Context { return ctx },
+	})
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	go func() {
+		for {
+			c, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			activeServerSessions.Add(1)
+			go func(conn net.Conn) {
+				defer activeServerSessions.Add(-1)
+				defer conn.Close()
+				_ = svc.NewConnection(ctx, conn, M.Metadata{})
+			}(c)
+		}
+	}()
+
+	dialer := &testDialer{addr: ln.Addr()}
+	client, err := NewClient(Options{
+		Dialer:             dialer,
+		Protocol:           "smux",
+		MaxConnections:     1,
+		HMaxReusableSecs:   1,
+		DrainRetryInterval: 50 * time.Millisecond,
+		MaxDrainRetries:    20,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer client.Close()
+
+	// Send initial request on session 1 and close the stream cleanly.
+	s1, err := client.DialContext(ctx, N.NetworkTCP, M.ParseSocksaddr("127.0.0.1:80"))
+	if err != nil {
+		t.Fatalf("DialContext 1: %v", err)
+	}
+	if _, err := s1.Write([]byte("hi")); err != nil {
+		t.Fatalf("Write 1: %v", err)
+	}
+	var buf [2]byte
+	if _, err := io.ReadFull(s1, buf[:]); err != nil {
+		t.Fatalf("ReadFull 1: %v", err)
+	}
+	_ = s1.Close()
+
+	// Wait for HMaxReusableSecs=1 retirement + replenishLane + drain close of session 1.
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		if dialer.dials.Load() >= 2 && activeServerSessions.Load() == 1 {
+			client.access.Lock()
+			poolLen := client.connections.Len()
+			client.access.Unlock()
+			if poolLen == 1 {
+				return
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	client.access.Lock()
+	poolLen := client.connections.Len()
+	client.access.Unlock()
+	t.Fatalf("expected retired idle smux session to drain and evict; dials=%d activeServerSessions=%d poolLen=%d",
+		dialer.dials.Load(), activeServerSessions.Load(), poolLen)
+}
