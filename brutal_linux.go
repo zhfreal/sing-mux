@@ -25,19 +25,10 @@ const (
 var brutalCCName = [7]byte{'b', 'r', 'u', 't', 'a', 'l', 0}
 
 func setsockoptRaw(fd int, level int, opt int, ptr unsafe.Pointer, length uintptr) error {
-	_, _, errno := syscall.Syscall6(
-		syscall.SYS_SETSOCKOPT,
-		uintptr(fd),
-		uintptr(level),
-		uintptr(opt),
-		uintptr(ptr),
-		length,
-		0,
-	)
-	if errno != 0 {
-		return errno
+	if length == 0 {
+		return unix.SetsockoptString(fd, level, opt, "")
 	}
-	return nil
+	return unix.SetsockoptString(fd, level, opt, unsafe.String((*byte)(ptr), int(length)))
 }
 
 var cachedBrutalVersion int32 = -1
